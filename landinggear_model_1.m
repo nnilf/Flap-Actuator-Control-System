@@ -1,236 +1,182 @@
-%% MBSE Week 3: Requirements-led model + verification matrix (self-contained)
-% Purpose (Week 3): Build an executable model that replaces/augments requirements docs
-% Next weeks (4-5): Increase SIM.N + compare scenarios + uncertainty sensitivity
+%% FACS MBSE: Requirements-led model + verification matrix
+% Adapted from Landing Gear Model for Flap Actuator Control System
 
 clear; clc; close all;
-
 rng(42); % reproducibility
 
 %% ==========================================================
-%  SECTION A — REQUIREMENTS (Learner-editable, with examples)
+%  SECTION A — REQUIREMENTS
 %  ==========================================================
-% Each requirement should be:
-% - measurable (a metric)
-% - have a threshold
-% - have a clear pass rule (<=, >=)
-%
-% NOTE: Week 3 default uses deterministic run(s). Weeks 4-5 use Monte Carlo.
-
 REQ = table( ...
-    ["REQ-01"; "REQ-02"; "REQ-03"], ...
-    ["The landing gear shall achieve LOCKED within 8.0 seconds."; ...
-     "The landing gear shall end in LOCKED (no fault) under nominal conditions."; ...
-     "Fault Injection. The system shall declare FAULT if lock is not achieved within timeout."], ...
-    ["DeployTime_sec"; "IsLocked"; "FaultOnTimeout"], ...
-    ["<="; "=="; "=="], ...
-    [8.0; 1; 1], ...
+    ["REQ-F-01"; "REQ-NF-01"; "REQ-NF-02"], ...
+    ["Flaps shall deploy to target within +/-0.5 deg."; ...
+     "System must respond within 50ms (0.05s)."; ...
+     "Transition to ERROR_LOCK if asymmetry > 2 deg."], ...
+    ["FinalAngle_deg"; "ResponseTime_sec"; "FinalState"], ...
+    ["<="; "<="; "=="], ...
+    [20.5; 0.05; 2], ... % Note: Target is 20, max accepted is 20.5. State 2 = ERROR_LOCK.
     ["SingleRun"; "SingleRun"; "SingleRun"], ...
-    ["Time-to-lock must meet safety/operational constraints."; ...
-     "Nominal scenario should not fault."; ...
-     "Safety behaviour: fail-safe if overdue."], ...
+    ["Functional tolerance"; "Performance timing"; "Safety fault injection"], ...
     'VariableNames', {'ID','Statement','Metric','Operator','Threshold','Scope','Notes'} ...
 );
-%REQ = table();
-
-% Example REQ-01 (time constraint)
-%REQ.ID{1}          = "REQ-01";
-%REQ.Statement{1}   = "The landing gear shall achieve LOCKED within 8.0 seconds.";
-%REQ.Metric{1}      = "DeployTime_sec";   % metric name produced by the model
-%REQ.Operator{1}    = "<=";               % pass rule
-%REQ.Threshold(1)   = 8.0;
-%REQ.Scope{1}       = "SingleRun";        % SingleRun (Week 3) or MonteCarlo (Weeks 4-5)
-%REQ.Notes{1}       = "Time-to-lock must meet safety/operational constraints.";
-
-% Example REQ-02 (success state)
-%REQ.ID{2}          = "REQ-02";
-%REQ.Statement{2}   = "The landing gear shall end in LOCKED (no fault) under nominal conditions.";
-%REQ.Metric{2}      = "IsLocked";         % boolean metric
-%REQ.Operator{2}    = "==";
-%REQ.Threshold(2)   = 1;                  % 1 means true for IsLocked
-%REQ.Scope{2}       = "SingleRun";
-%REQ.Notes{2}       = "Nominal scenario should not fault.";
-
-% Example REQ-03 (optional—design constraint)
-%REQ.ID{3}          = "REQ-03";
-%REQ.Statement{3}   = "Fault Injection. The system shall declare FAULT if lock is not achieved within timeout.";
-%REQ.Metric{3}      = "FaultOnTimeout";   % boolean metric produced by model evidence
-%REQ.Operator{3}    = "==";
-%REQ.Threshold(3)   = 1;
-%REQ.Scope{3}       = "SingleRun";
-%REQ.Notes{3}       = "Safety behaviour: fail-safe if overdue.";
 
 %% ==========================================================
-%  SECTION B — MODEL PARAMETERS (Learner-editable, with examples)
+%  SECTION B — MODEL PARAMETERS (SCEN-02: Asymmetry Fault)
 %  ==========================================================
-% Keep it simple for Week 3:
-% - one scenario ("nominal design")
-% - minimal uncertainty (set variances to 0 for deterministic runs)
+SCEN.name = "SCEN-02: Asymmetry Fault Injection";
 
-SCEN.name = "Nominal Design (Week 3)";
+% System Inputs
+SCEN.targetAngle = 20.0;     % degrees (Valid command)
+SCEN.inputTime_sec = 0.1;    % time when pilot sends command
 
-% Physical/behavioural parameters (units kept simple)
-SCEN.deployDistance = 1.0;       % normalised distance units to deploy
-SCEN.meanSpeed = 0.16;           % distance units per second
+% Flap Mechanics (Injecting the fault here)
+SCEN.leftSpeed_degPerSec = 10.0;  % Normal speed
+SCEN.rightSpeed_degPerSec = 7.0;  % FAULT: Right flap is moving slower
 
-% Sensor/logic parameters
-SCEN.meanSensorDelay_sec = 0.20; % seconds
-SCEN.timeout_sec = 8.0;          % seconds
-
-% Variability controls (Week 3: set to 0 for deterministic; Weeks 4-5: >0)
-SCEN.stdSpeed = 0.0;
-SCEN.stdSensorDelay_sec = 0.0;
-
-% Random failure hazard (Week 3: 0; Weeks 4-5: small >0)
-SCEN.pRandomFailurePerSec = 0.0;
+% Thresholds
+SCEN.asymmThreshold = 2.0;   % degrees
+SCEN.tolerance = 0.5;        % degrees
 
 %% ==========================================================
-%  SECTION C — SIMULATION SETTINGS (Week 3 modest defaults)
+%  SECTION C — SIMULATION SETTINGS
 %  ==========================================================
-SIM.N = 5;            % Week 3: a handful of runs for development/testing
-SIM.dt = 0.05;        % timestep (sec)
-SIM.maxTime_sec = 20; % cap
-
-% Week 3 tip: keep N small so learners can debug quickly.
-% Weeks 4-5: set N to 10,000+ for Monte Carlo.
+SIM.dt = 0.005;        % 5ms timestep (High resolution for FACS)
+SIM.maxTime_sec = 5.0; % 5 second simulation
 
 %% ==========================================================
-%  SECTION D — RUN SIMULATION (produces evidence metrics)
+%  SECTION D — RUN SIMULATION 
 %  ==========================================================
-out = runSimulation(SCEN, SIM);
-
-% Build a simple evidence summary for Week 3
-evidence = struct();
-evidence.DeployTime_sec = out.deployTime_sec(end);   % last run time (or choose first)
-evidence.IsLocked       = double(out.isLocked(end)); % 1 if LOCKED else 0
-evidence.FaultOnTimeout = double(out.faultOnTimeout(end));
+[evidence, timeLog, leftLog, rightLog, stateLog, asymmLog] = simulateOneRun(SCEN, SIM);
 
 %% ==========================================================
-%  SECTION E — VERIFY REQUIREMENTS (traceable matrix)
+%  SECTION E — VERIFY REQUIREMENTS
 %  ==========================================================
 V = verifyRequirements(REQ, evidence);
 
-disp("=== Evidence (Week 3 development) ===");
+disp("=== Evidence (Simulation Output) ===");
 disp(struct2table(evidence));
 disp("=== Verification Matrix ===");
 disp(V);
 
 %% ==========================================================
-%  SECTION F — PLOTS (Week 3: simple development visuals)
+%  SECTION F — PLOTS
 %  ==========================================================
-% Plot 1: Deploy time across runs (helps learners see behaviour)
-figure;
-plot(out.deployTime_sec, '-o');
-xlabel('Run #');
-ylabel('Deploy Time (sec)');
-title('Deploy Time Across Runs (Development View)');
+% Plot 1: Flap Position & Asymmetry over time
+figure('Name', 'FACS Kinematics', 'Position', [100, 100, 800, 400]);
+subplot(2,1,1);
+plot(timeLog, leftLog, 'b', 'LineWidth', 1.5); hold on;
+plot(timeLog, rightLog, 'r', 'LineWidth', 1.5);
+yline(SCEN.targetAngle, 'k--', 'Target Angle');
+ylabel('Angle (deg)'); title('Flap Deployment (SCEN-02 Asymmetry Fault)');
+legend('Left Flap', 'Right Flap', 'Location', 'northwest'); grid on;
 
-% Plot 2: End states across runs
-figure;
-bar(out.isLocked);
-xlabel('Run #');
-ylabel('IsLocked (1=true)');
-title('End State LOCKED Across Runs');
+subplot(2,1,2);
+plot(timeLog, asymmLog, 'c', 'LineWidth', 2); hold on; 
+yline(SCEN.asymmThreshold, 'r--', '2^\circ Limit');
+xlabel('Time (sec)'); ylabel('Asymmetry (deg)'); grid on;
+
+% Plot 2: FSM State Transitions
+figure('Name', 'FSM States');
+plot(timeLog, stateLog, 'LineWidth', 2);
+yticks([0 1 2]); yticklabels({'IDLE', 'MOVING', 'ERROR\_LOCK'});
+xlabel('Time (sec)'); title('FSM State Transitions');
+grid on; ylim([-0.5 2.5]);
 
 %% ==========================================================
-%  OPTIONAL: "Mini report" printing to Command Window
-%  ==========================================================
-fprintf("\n--- Mini MBSE Report ---\n");
-fprintf("Scenario: %s\n", SCEN.name);
-fprintf("Runs: %d | dt: %.2f sec\n", SIM.N, SIM.dt);
-fprintf("Example evidence used for verification: last run\n");
-fprintf("DeployTime_sec: %.2f | IsLocked: %d | FaultOnTimeout: %d\n", ...
-    evidence.DeployTime_sec, evidence.IsLocked, evidence.FaultOnTimeout);
-
-% ==========================================================
 %  Local Functions
 % ==========================================================
 
-function out = runSimulation(scen, SIM)
-    N = SIM.N;
-    out.deployTime_sec = nan(N,1);
-    out.isLocked = false(N,1);
-    out.faultOnTimeout = false(N,1);
-
-    for i = 1:N
-        [out.isLocked(i), out.deployTime_sec(i), out.faultOnTimeout(i)] = simulateOneRun(scen, SIM.dt, SIM.maxTime_sec);
-    end
-end
-
-function [isLocked, deployTime_sec, faultOnTimeout] = simulateOneRun(scen, dt, maxTime_sec)
-    % Model outputs evidence metrics (MBSE-style "measures of effectiveness")
-    state = "DEPLOYING";
+function [evidence, timeLog, leftLog, rightLog, stateLog, asymmLog] = simulateOneRun(scen, SIM)
+    % Initialize State (0 = IDLE, 1 = MOVING, 2 = ERROR_LOCK)
+    currentState = 0; 
+    
     t = 0;
-    progress = 0;
-    faultOnTimeout = false;
-
-    % Draw uncertain parameters (Week 3: stds are 0 -> deterministic)
-    speed = max(0.001, scen.meanSpeed + randn * scen.stdSpeed);
-    sensorDelay = max(0, scen.meanSensorDelay_sec + randn * scen.stdSensorDelay_sec);
-
-    while t < maxTime_sec
-        % Random fault hazard (Week 3: typically 0)
-        if rand < scen.pRandomFailurePerSec * dt
-            state = "FAULT";
-            break;
-        end
-
-        switch state
-            case "DEPLOYING"
-                progress = progress + speed * dt;
-
-                % Lock condition: distance reached AND sensor delay elapsed
-                if progress >= scen.deployDistance && t >= sensorDelay
-                    state = "LOCKED";
-                    break;
+    leftAngle = 0;
+    rightAngle = 0;
+    responseTime = NaN; % Track when system reacted
+    
+    % Arrays for logging (for plots)
+    steps = ceil(SIM.maxTime_sec / SIM.dt);
+    timeLog = zeros(steps, 1);
+    leftLog = zeros(steps, 1);
+    rightLog = zeros(steps, 1);
+    stateLog = zeros(steps, 1);
+    asymmLog = zeros(steps, 1);
+    
+    idx = 1;
+    
+    while t < SIM.maxTime_sec
+        % Calculate current asymmetry
+        asymmetry = abs(leftAngle - rightAngle);
+        
+        % FSM LOGIC
+        switch currentState
+            case 0 % IDLE
+                % If command received and valid
+                if t >= scen.inputTime_sec && scen.targetAngle <= 35
+                    currentState = 1; % Transition to MOVING
+                    responseTime = t - scen.inputTime_sec; 
                 end
-
-                % Timeout safety behaviour
-                if t >= scen.timeout_sec
-                    state = "FAULT";
-                    faultOnTimeout = true;
-                    break;
+                
+            case 1 % MOVING
+                % Move flaps
+                leftAngle = leftAngle + (scen.leftSpeed_degPerSec * SIM.dt);
+                rightAngle = rightAngle + (scen.rightSpeed_degPerSec * SIM.dt);
+                
+                % SAFETY CHECK: Asymmetry threshold (REQ-NF-02)
+                if asymmetry > scen.asymmThreshold
+                    currentState = 2; % Transition to ERROR_LOCK
                 end
+                
+                % TARGET CHECK (REQ-F-01)
+                if abs(leftAngle - scen.targetAngle) <= scen.tolerance && ...
+                   abs(rightAngle - scen.targetAngle) <= scen.tolerance
+                    currentState = 0; % Back to IDLE
+                end
+                
+            case 2 % ERROR_LOCK
+                % System frozen, wait for manual reset
+                % (Flaps stop moving)
         end
-
-        t = t + dt;
+        
+        % Log data for plotting
+        timeLog(idx) = t;
+        leftLog(idx) = leftAngle;
+        rightLog(idx) = rightAngle;
+        stateLog(idx) = currentState;
+        asymmLog(idx) = asymmetry;
+        
+        t = t + SIM.dt;
+        idx = idx + 1;
     end
-
-    isLocked = (state == "LOCKED");
-    deployTime_sec = t;
+    
+    % Package Evidence
+    evidence.FinalAngle_deg = leftAngle; % Using left as reference
+    evidence.ResponseTime_sec = responseTime;
+    evidence.FinalState = currentState; 
 end
 
 function V = verifyRequirements(REQ, evidence)
-    % Builds a verification matrix mapping:
-    % ReqID -> metric -> observed value -> operator/threshold -> pass/fail
+    % (verification logic)
     n = height(REQ);
-
     Observed = strings(n,1);
     Pass = false(n,1);
 
     for i = 1:n
         metricName = REQ.Metric{i};
-
         if ~isfield(evidence, metricName)
             Observed(i) = "MISSING_METRIC";
             Pass(i) = false;
             continue;
         end
-
         obs = evidence.(metricName);
         Observed(i) = string(obs);
-
         op = REQ.Operator{i};
         thr = REQ.Threshold(i);
 
         switch op
             case "<="
                 Pass(i) = (obs <= thr);
-            case "<"
-                Pass(i) = (obs < thr);
-            case ">="
-                Pass(i) = (obs >= thr);
-            case ">"
-                Pass(i) = (obs > thr);
             case "=="
                 Pass(i) = (obs == thr);
             otherwise
