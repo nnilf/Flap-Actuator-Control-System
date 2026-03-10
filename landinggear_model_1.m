@@ -9,9 +9,7 @@ rng(42); % reproducibility
 %  ==========================================================
 REQ = table( ...
     ["REQ-F-01"; "REQ-NF-01"; "REQ-NF-02"; "REQ-NF-03"; "REQ-NF-04"], ...
-    ["Target within +/-0.5 deg"; "Respond within 50ms"; ...
-    "ERROR_LOCK if asymmetry > 2 deg"; ...
-    "Ignore <20ms signal loss"; "Reject commands in ERROR_LOCK"], ...
+    ["Target within +/-0.5 deg"; "Respond within 50ms"; "ERROR_LOCK if asymmetry > 2 deg"; "Ignore <20ms signal loss"; "Reject commands in ERROR_LOCK"], ...
     ["FinalError_deg"; "ResponseTime_sec"; "FinalState"; "FalseErrorTrigger"; "StateChangedInLock"], ...
     ["<="; "<="; "=="; "=="; "=="], ...
     [0.5; 0.05; 2; 0; 0], ...
@@ -26,7 +24,7 @@ REQ = table( ...
 SIM.dt = 0.005;        
 SIM.maxTime_sec = 5.0; 
 
-for scen_id = 1:2
+for scen_id = 1:3
     
     SCEN.id = scen_id;
     SCEN.targetAngle = 20.0;     
@@ -37,12 +35,20 @@ for scen_id = 1:2
     SCEN.tolerance = 0.5;        
     SCEN.startState = 0; % 0 = IDLE
     
+    % Clear fields from previous loops to prevent accidental overlaps
+    if isfield(SCEN, 'signalDropStart'), SCEN = rmfield(SCEN, 'signalDropStart'); end
+    if isfield(SCEN, 'signalDropDuration'), SCEN = rmfield(SCEN, 'signalDropDuration'); end
+
     switch scen_id
         case 1
             SCEN.name = "SCEN-01: Normal Operation";
         case 2
             SCEN.name = "SCEN-02: Asymmetry Fault Injection";
             SCEN.rightSpeed_degPerSec = 7.0;  % FAULT
+        case 3
+            SCEN.name = "SCEN-03: 15ms Signal Drop";
+            SCEN.signalDropStart = 2.0;       % Drop signal at 2 seconds
+            SCEN.signalDropDuration = 0.015;  % 15ms drop
     end
 
     %% ==========================================================
@@ -104,6 +110,7 @@ function [evidence, timeLog, leftLog, rightLog, stateLog, asymmLog] = simulateOn
     leftAngle = 0;
     rightAngle = 0;
     responseTime = NaN; % Track when system reacted
+    signalTimer = 0;    % Track how long a signal is lost
     
     % Arrays for logging (for plots)
     steps = ceil(SIM.maxTime_sec / SIM.dt);
@@ -114,6 +121,10 @@ function [evidence, timeLog, leftLog, rightLog, stateLog, asymmLog] = simulateOn
     asymmLog = zeros(steps, 1);
     
     idx = 1;
+    
+    % Default evidence flags
+    evidence.FalseErrorTrigger = 0; 
+    evidence.StateChangedInLock = 0;
     
     while t < SIM.maxTime_sec
         % Calculate current asymmetry
@@ -132,19 +143,35 @@ function [evidence, timeLog, leftLog, rightLog, stateLog, asymmLog] = simulateOn
                 end
                 
             case 1 % MOVING
-                % Move flaps
-                leftAngle = leftAngle + (scen.leftSpeed_degPerSec * SIM.dt);
-                rightAngle = rightAngle + (scen.rightSpeed_degPerSec * SIM.dt);
-                
-                % SAFETY CHECK: Asymmetry threshold (REQ-NF-02)
-                if asymmetry > scen.asymmThreshold
-                    currentState = 2; % Transition to ERROR_LOCK
+                % Check if signal is currently dropped
+                sensorValid = true;
+                if isfield(scen, 'signalDropStart') && t >= scen.signalDropStart && t <= (scen.signalDropStart + scen.signalDropDuration)
+                    sensorValid = false;
                 end
                 
-                % TARGET CHECK (REQ-F-01)
-                if abs(leftAngle - scen.targetAngle) <= scen.tolerance && ...
-                   abs(rightAngle - scen.targetAngle) <= scen.tolerance
-                    currentState = 0; % Back to IDLE
+                if sensorValid
+                    signalTimer = 0; % Reset timer if signal is good
+                    % Move flaps
+                    leftAngle = leftAngle + (scen.leftSpeed_degPerSec * SIM.dt);
+                    rightAngle = rightAngle + (scen.rightSpeed_degPerSec * SIM.dt);
+                    
+                    % SAFETY CHECK: Asymmetry threshold (REQ-NF-02)
+                    if asymmetry > scen.asymmThreshold
+                        currentState = 2; % Transition to ERROR_LOCK
+                    end
+                    
+                    % TARGET CHECK (REQ-F-01)
+                    if abs(leftAngle - scen.targetAngle) <= scen.tolerance && ...
+                       abs(rightAngle - scen.targetAngle) <= scen.tolerance
+                        currentState = 0; % Back to IDLE
+                    end
+                else
+                    % Sensor lost: Freeze flaps, count time
+                    signalTimer = signalTimer + SIM.dt;
+                    if signalTimer >= 0.020 % 20ms threshold
+                        currentState = 2;
+                        evidence.FalseErrorTrigger = 1; % Failed REQ-NF-03
+                    end
                 end
                 
             case 2 % ERROR_LOCK
@@ -167,8 +194,6 @@ function [evidence, timeLog, leftLog, rightLog, stateLog, asymmLog] = simulateOn
     evidence.FinalError_deg = abs(leftAngle - scen.targetAngle); 
     evidence.ResponseTime_sec = responseTime;
     evidence.FinalState = currentState; 
-    evidence.FalseErrorTrigger = 0; 
-    evidence.StateChangedInLock = 0;
 end
 
 function V = verifyRequirements(REQ, evidence)
